@@ -203,8 +203,19 @@ def create_app(data_root=None):
         store.find_workspace(workspace_id)
         data = payload()
         operation = data.get("operation")
+        params = dict(data.get("params", {}))
+        if operation == "fragile-yarn" and params.get("plan_result_id"):
+            plan = store.find_result(params.pop("plan_result_id"))
+            if plan.workspace_id != workspace_id or plan.operation != "stitch-plan":
+                raise InputError("Choose a saved needle stitch plan from this survey.")
+            if not plan.report.get("decision", {}).get("usable"):
+                raise InputError("The selected stitch plan is not complete and cannot be checked.")
+            planned = [[row["start"], row["end"]] for row in plan.report.get("stitches", [])]
+            if not planned:
+                raise InputError("The selected stitch plan contains no stitches.")
+            params["stitches"] = planned
         frames, params, report, arrays = compute(
-            store, workspace_id, operation, data.get("captures"), data.get("params", {})
+            store, workspace_id, operation, data.get("captures"), params
         )
         save = boolean(data.get("save", False), "Save result")
         if save:

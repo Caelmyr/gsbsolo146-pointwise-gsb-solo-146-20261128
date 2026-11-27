@@ -13,6 +13,8 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   dye_green:"Dyed fibre colour cue", loss_tint:"Opening tint", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_loss_cue:"Maximum opening cue",
+  maximum_span_mm:"Maximum stitch span (mm)", preference:"Plan preference",
+  maximum_stitches_per_yarn:"Max stitches reaching one yarn",
 };
 const palettes = {
   linen:"linear-gradient(90deg,#2b2532,#684353,#a5716b,#d3ac92,#f6e3bd)",
@@ -250,7 +252,10 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["loss","dye","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {
+    descriptor:["loss","dye","shade"], model:["translation","rigid","affine"],
+    palette:Object.keys(palettes), preference:["reuse","tight"],
+  };
   const entry = options[key] ? make("select") : make("input");
   if (options[key]) entry.append(...options[key].map(value => option(value,value)));
   if (typeof initial === "number") {
@@ -281,11 +286,30 @@ function updateFields() {
     scale:{references:[{points:[[30,30],[60,30]],length_mm:6.6}]},
     "dye-match":{reference:[[78,60],[98,60],[98,79],[78,79]]},
     "fragile-yarn":{stitches:[[[226,121],[246,126]],[[226,143],[246,149]]]},
+    "stitch-plan":{
+      left_holes:[[222,95],[223,107],[224,119],[225,131]],
+      right_holes:[[246,95],[247,107],[248,119],[246,131],[247,143],[248,155]],
+      maximum_span_mm:12, preference:"reuse",
+    },
   };
   element("advanced").placeholder = JSON.stringify(examples[operation()] || {});
   const others = state.captures.filter(item => item.id !== state.current?.id);
   const extra = element("other-captures");
-  if (tool.maximum === 2) {
+  if (operation() === "fragile-yarn") {
+    const plans = state.results.filter(item => item.operation === "stitch-plan");
+    const wrapper = make("div", undefined, "field");
+    const label = make("label", "Saved stitch plan");
+    const picker = make("select");
+    picker.id = "plan-picker";
+    picker.append(option("", "Draw stitches or choose a plan"),
+      ...plans.map(item => option(item.id, item.report.statistics.plan_found
+        ? `Plan · ${item.report.statistics.left_holes} stitches · max ${item.report.statistics.tightest_span_mm} mm`
+        : "Plan · incomplete")));
+    label.append(picker);
+    wrapper.append(label);
+    if (!plans.length) wrapper.append(make("small", "Save a Needle stitch plan on this photo first."));
+    extra.replaceChildren(wrapper);
+  } else if (tool.maximum === 2) {
     const choice = make("select");
     choice.id = "secondary";
     choice.append(option("","Choose a capture"), ...others.map(x => option(x.id,x.measurement.name)));
@@ -330,6 +354,10 @@ function inputForMeasurement(save) {
     if (!advanced || typeof advanced !== "object" || Array.isArray(advanced)) throw new Error("Advanced parameters must be a JSON object.");
     Object.assign(params, advanced);
   }
+  if (operation() === "fragile-yarn") {
+    const planId = element("plan-picker")?.value;
+    if (planId) params.plan_result_id = planId;
+  }
   if (state.points.length) {
     if (tool.drawing === "pair" && state.points.length !== 2) throw new Error("Mark two locations on the image.");
     if (tool.drawing === "line" && state.points.length < 2) throw new Error("Mark at least two profile points.");
@@ -337,6 +365,17 @@ function inputForMeasurement(save) {
     if (tool.drawing === "pair") params.markers = state.points;
     else if (tool.drawing === "point") [params.x,params.y] = state.points[0];
     else if (tool.drawing !== "none") params.points = state.points;
+  }
+  if (operation() === "stitch-plan") {
+    if (!Array.isArray(params.left_holes) || !params.left_holes.length) {
+      throw new Error("Provide left_holes and right_holes in Additional parameters (JSON).");
+    }
+    if (params.left_holes.length > 4 || (params.right_holes?.length || 0) > 6) {
+      throw new Error("Start with at most four left holes and six right holes.");
+    }
+  }
+  if (operation() === "fragile-yarn" && !params.plan_result_id && !params.stitches) {
+    throw new Error("Choose a saved stitch plan or provide stitches in Additional parameters.");
   }
   return { operation:operation(), captures, params, save };
 }
