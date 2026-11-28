@@ -1,7 +1,7 @@
 "use strict";
 
 const element = id => document.getElementById(id);
-const state = { workspaces: [], captures: [], survey: null, current: null, spots: [], tools: {}, points: [], pixel: null, results: [], active: null, tab: "measure", batch: null };
+const state = { workspaces: [], captures: [], survey: null, current: null, spots: [], tools: {}, marks: {}, role: null, secondary: "", pixel: null, results: [], active: null, tab: "measure", batch: null };
 const labels = {
   minimum_cover:"Required coverage", min_coverage:"Required scale support",
   minimum_support:"Required image support", loss_threshold:"Opening-cue threshold",
@@ -13,6 +13,26 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   dye_green:"Dyed fibre colour cue", loss_tint:"Opening tint", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_loss_cue:"Maximum opening cue",
+  a_level_1:"Possible a offset 1", a_level_2:"Possible a offset 2",
+  b_level_1:"Possible b offset 1", b_level_2:"Possible b offset 2",
+  swatch_tolerance:"Allowed swatch residual (Δab)", swatch_preference:"Swatch to favour",
+  calibrated_a_offset:"Adopted a offset", calibrated_b_offset:"Adopted b offset",
+  minimum_toward_backing:"Least move towards backing (Δab)", allowed_sideways:"Allowed sideways move (Δab)",
+  reading_radius:"Reading radius (px)",
+  adopted_a_offset:"Adopted a offset", adopted_b_offset:"Adopted b offset",
+  adopted_a_level:"Adopted a level", adopted_b_level:"Adopted b level",
+  allowed_swatch_residual_ab:"Allowed swatch residual (Δab)", qualifying_offset_pairs:"Qualifying offset pairs",
+  backing_residual_ab:"Backing residual (Δab)", dyed_residual_ab:"Dyed residual (Δab)",
+  within_tolerance:"Within tolerance", residual_ab:"Residual (Δab)",
+  required_toward_move:"Required move towards backing (Δab)", allowed_sideways_move:"Allowed sideways move (Δab)",
+  mean_toward_move:"Mean move towards backing (Δab)", mean_sideways_move:"Mean sideways move (Δab)",
+  toward_backing_pixels:"Towards backing pixels", opposite_direction_pixels:"Opposite-direction pixels",
+  off_axis_pixels:"Off-axis pixels", unmeasured_first_pixels:"Unmeasured in first photo",
+  unmeasured_second_pixels:"Unmeasured in second photo", paired_measured_pixels:"Paired measured pixels",
+  paired_coverage:"Paired coverage", selected_pixels:"Selected pixels",
+  swatch:"Swatch", before_a:"Before a", before_b:"Before b", after_a:"After a", after_b:"After b",
+  corrected_a:"Corrected a", corrected_b:"Corrected b", measured_pixels:"Measured pixels",
+  unit_a:"Direction a", unit_b:"Direction b", backing_minus_dye_a:"Backing minus dye a", backing_minus_dye_b:"Backing minus dye b",
 };
 const palettes = {
   linen:"linear-gradient(90deg,#2b2532,#684353,#a5716b,#d3ac92,#f6e3bd)",
@@ -168,14 +188,61 @@ async function paintView() {
   element("gradient").style.background = palettes[palette];
   drawOverlay();
 }
+function rolePlan() {
+  const tool = op();
+  if (!tool) return [];
+  if (operation() === "lab-pair") return [
+    {key:"points", label:"Inspection area", colour:"#ecf4c2", drawing:"polygon"},
+    {key:"backing", label:"Backing swatch", colour:"#9be0d6", drawing:"polygon"},
+    {key:"dye", label:"Dyed swatch", colour:"#f2b7a0", drawing:"polygon"},
+  ];
+  if (operation() === "dye-match") {
+    if (state.secondary) return [
+      {key:"points", label:"Inspection area", colour:"#ecf4c2", drawing:"polygon"},
+      {key:"dye_reference", label:"Original dyed colour", colour:"#f2b7a0", drawing:"point"},
+      {key:"undyed_backing", label:"Undyed backing", colour:"#9be0d6", drawing:"point"},
+    ];
+    return [{key:"points", label:"Comparison area", colour:"#ecf4c2", drawing:"polygon"}];
+  }
+  return [{key:"points", label:"", colour:"#ecf4c2", drawing:tool.drawing}];
+}
+function activeRole() {
+  const plan = rolePlan();
+  return plan.find(role => role.key === state.role) || plan[0];
+}
+function markTotal() {
+  return Object.values(state.marks).reduce((sum, list) => sum + list.length, 0);
+}
 function resetMarks() {
-  state.points = [];
+  state.marks = {};
+  state.role = null;
   state.pixel = null;
   element("clear-marks").disabled = true;
   element("save-spot").disabled = true;
   element("point-reading").textContent = "";
   element("marks-status").textContent = "";
+  paintRoleFields();
   drawOverlay();
+}
+function paintRoleFields() {
+  const plan = rolePlan();
+  const host = element("role-fields");
+  if (plan.length < 2) {
+    host.replaceChildren();
+    return;
+  }
+  const current = activeRole()?.key;
+  const head = make("p", "Marks by role");
+  const listing = make("div", undefined, "role-list");
+  for (const role of plan) {
+    const button = make("button", role.label + " · " + (state.marks[role.key]?.length || 0),
+      "role-button" + (role.key === current ? " active" : ""));
+    button.type = "button";
+    button.style.borderLeft = "4px solid " + role.colour;
+    button.addEventListener("click", () => { state.role = role.key; paintRoleFields(); drawOverlay(); });
+    listing.append(button);
+  }
+  host.replaceChildren(head, listing);
 }
 function drawOverlay() {
   const canvas = element("overlay");
@@ -185,24 +252,40 @@ function drawOverlay() {
   canvas.height = active.height;
   const context = canvas.getContext("2d");
   context.clearRect(0, 0, canvas.width, canvas.height);
-  if (!state.points.length) return;
-  const coords = state.points;
-  context.strokeStyle = "#ecf4c2";
-  context.fillStyle = "#e9d48d55";
-  context.lineWidth = Math.max(1, canvas.width / 450);
-  context.beginPath();
-  context.moveTo(coords[0][0], coords[0][1]);
-  for (const [x,y] of coords.slice(1)) context.lineTo(x,y);
-  if (op()?.drawing === "polygon" && coords.length >= 3) {
-    context.closePath();
-    context.fill();
-  }
-  context.stroke();
-  for (const [x,y] of coords) {
-    context.fillStyle = "#faeec7";
+  const plan = rolePlan();
+  if (!plan.length) return;
+  const radius = Math.max(2, canvas.width / 200);
+  for (const role of plan) {
+    const coords = state.marks[role.key] || [];
+    if (!coords.length) continue;
+    context.strokeStyle = role.colour;
+    context.fillStyle = role.colour + "44";
+    context.lineWidth = Math.max(1, canvas.width / 450);
+    if (role.drawing === "point") {
+      const [x,y] = coords[0];
+      context.beginPath();
+      context.arc(x, y, radius * 2.4, 0, 2 * Math.PI);
+      context.stroke();
+      context.beginPath();
+      context.moveTo(x - radius * 3, y); context.lineTo(x + radius * 3, y);
+      context.moveTo(x, y - radius * 3); context.lineTo(x, y + radius * 3);
+      context.stroke();
+      continue;
+    }
     context.beginPath();
-    context.arc(x,y,Math.max(2,canvas.width / 200),0,2*Math.PI);
-    context.fill();
+    context.moveTo(coords[0][0], coords[0][1]);
+    for (const [x,y] of coords.slice(1)) context.lineTo(x,y);
+    if (role.drawing === "polygon" && coords.length >= 3) {
+      context.closePath();
+      context.fill();
+    }
+    context.stroke();
+    for (const [x,y] of coords) {
+      context.fillStyle = role.colour;
+      context.beginPath();
+      context.arc(x,y,radius,0,2*Math.PI);
+      context.fill();
+    }
   }
 }
 function pointer(event) {
@@ -218,11 +301,26 @@ async function pick(event) {
   const mark = pointer(event);
   if (!mark || !item) return;
   state.pixel = mark;
-  if (op().drawing !== "none") {
-    if ((op().drawing === "pair" && state.points.length === 2) || op().drawing === "point") state.points = [];
-    if (state.points.length < 24) state.points.push(mark);
-    element("clear-marks").disabled = !state.points.length;
-    element("marks-status").textContent = state.points.length + (state.points.length === 1 ? " mark" : " marks");
+  const plan = rolePlan();
+  const role = activeRole();
+  if (op().drawing !== "none" && role) {
+    const list = state.marks[role.key] || [];
+    if (role.drawing === "point") {
+      state.marks[role.key] = [mark];
+      // Move to the next unfilled point role, so both direction marks can be placed without a menu detour.
+      const next = plan.find(entry => entry.drawing === "point" && !(state.marks[entry.key]?.length));
+      if (next) state.role = next.key;
+    } else if (role.drawing === "pair" && list.length >= 2) {
+      state.marks[role.key] = [mark];
+    } else if (list.length < 24) {
+      state.marks[role.key] = [...list, mark];
+    }
+    element("clear-marks").disabled = !markTotal();
+    element("marks-status").textContent = plan.length < 2
+      ? markTotal() + (markTotal() === 1 ? " mark" : " marks")
+      : plan.filter(entry => entry.label)
+          .map(entry => entry.label + ": " + (state.marks[entry.key]?.length || 0)).join(" · ");
+    paintRoleFields();
     drawOverlay();
   }
   const observed = await fetchJSON(capURL(item.id,"read") + "?" + settings({x:mark[0],y:mark[1]}));
@@ -250,7 +348,8 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["loss","dye","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {descriptor:["loss","dye","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes),
+    swatch_preference:["backing","dye"]};
   const entry = options[key] ? make("select") : make("input");
   if (options[key]) entry.append(...options[key].map(value => option(value,value)));
   if (typeof initial === "number") {
@@ -265,30 +364,45 @@ function configureField(key, initial) {
 function updateFields() {
   const tool = op();
   if (!tool) return;
-  const instructions = {
+  const plan = rolePlan();
+  const guidance = {
     polygon:"Click three or more vertices to draw a measurement area. No marks selects the full frame.",
     line:"Click along the trace to add vertices. No marks uses the suggested line.",
     pair:"Click the two required locations on the image.",
     point:"Choose the measured source pixel.",
     none:"Click a pixel for a RGB reading.",
   };
-  element("drawing-instructions").textContent = instructions[tool.drawing];
-  element("parameter-fields").replaceChildren(...Object.entries(tool.defaults).map(([field, value]) => configureField(field,value)));
+  if (operation() === "lab-pair") {
+    element("drawing-instructions").textContent = "Draw the inspection area, the backing swatch and the dyed swatch. Both swatches must cover measured pixels in both photos.";
+  } else if (operation() === "dye-match" && plan.length > 1) {
+    element("drawing-instructions").textContent = "Choose the second capture, mark the original dyed colour and the undyed backing for direction, then the area to inspect.";
+  } else {
+    element("drawing-instructions").textContent = guidance[tool.drawing];
+  }
+  const pairedDye = operation() === "dye-match" && Boolean(state.secondary);
+  const fields = pairedDye
+    ? {minimum_toward_backing:2, allowed_sideways:1, minimum_cover:.55, reading_radius:2, model:"translation", shift_x:0, shift_y:0}
+    : tool.defaults;
+  element("parameter-fields").replaceChildren(...Object.entries(fields).map(([field, value]) => configureField(field,value)));
   element("advanced").value = "";
   const examples = {
     overlap: {tiles:[{x:0,y:0},{x:25,y:3}]},
     classify:{training:[{land:"loss",points:[[78,185],[108,185],[108,208],[78,208]]},{land:"weave",points:[[145,38],[168,38],[168,59],[145,59]]}]},
     scale:{references:[{points:[[30,30],[60,30]],length_mm:6.6}]},
     "dye-match":{reference:[[78,60],[98,60],[98,79],[78,79]]},
+    "lab-pair":{backing:[[40,10],[70,10],[70,26],[40,26]],dye:[[78,60],[98,60],[98,79],[78,79]]},
     "fragile-yarn":{stitches:[[[226,121],[246,126]],[[226,143],[246,149]]]},
   };
   element("advanced").placeholder = JSON.stringify(examples[operation()] || {});
   const others = state.captures.filter(item => item.id !== state.current?.id);
+  if (state.secondary && !others.some(item => item.id === state.secondary)) state.secondary = "";
   const extra = element("other-captures");
   if (tool.maximum === 2) {
     const choice = make("select");
     choice.id = "secondary";
     choice.append(option("","Choose a capture"), ...others.map(x => option(x.id,x.measurement.name)));
+    choice.value = state.secondary || "";
+    choice.addEventListener("change", () => { state.secondary = choice.value; resetMarks(); updateFields(); });
     const label = make("label","Second capture");
     label.append(choice);
     extra.replaceChildren(label);
@@ -309,14 +423,39 @@ function updateFields() {
   }
   element("preview").disabled = !state.current;
   element("save").disabled = !state.current;
+  paintRoleFields();
+  drawOverlay();
+  paintCalibrationChoices();
   element("analysis-result").hidden = true;
+}
+function paintCalibrationChoices() {
+  const host = element("calibration-choice");
+  if (!host) return;
+  if (operation() !== "dye-match" || !state.secondary) {
+    host.replaceChildren();
+    host.hidden = true;
+    return;
+  }
+  host.hidden = false;
+  const matches = state.results.filter(item =>
+    item.operation === "lab-pair" && item.report.calibration &&
+    state.current && item.captures.includes(state.current.id) && item.captures.includes(state.secondary));
+  const select = make("select");
+  select.id = "calibration-result";
+  select.append(option("", "Newest swatch calibration on these two photos"),
+    ...matches.map(item => option(item.id, item.title + " · a " + item.report.calibration.a_offset + " / b " + item.report.calibration.b_offset)));
+  host.replaceChildren();
+  const label = make("label", "Swatch calibration to adopt", "field");
+  label.append(select);
+  host.append(label);
+  if (!matches.length) host.append(make("p", "Save a Matched photo colour change with both swatches on these captures first.", "hint"));
 }
 function inputForMeasurement(save) {
   const selected = state.current;
   const tool = op();
   if (!selected) throw new Error("Choose a capture first.");
   const captures = [selected.id];
-  if (tool.maximum === 2 && element("secondary")?.value) captures.push(element("secondary").value);
+  if (tool.maximum === 2 && state.secondary) captures.push(state.secondary);
   if (tool.maximum > 2) captures.push(...Array.from(document.querySelectorAll(".timed-choice:checked")).map(item => item.value));
   if (captures.length < tool.minimum) throw new Error("Select at least " + tool.minimum + " captures.");
   const params = {};
@@ -325,18 +464,29 @@ function inputForMeasurement(save) {
     params[input.dataset.parameter] = input.type === "number" ? Number(input.value) : input.value;
   }
   const custom = element("advanced").value.trim();
-  if (custom || ["overlap","classify","scale","dye-match"].includes(operation())) {
+  if (custom || ["overlap","classify","scale","dye-match","lab-pair"].includes(operation())) {
     const advanced = JSON.parse(custom || element("advanced").placeholder);
     if (!advanced || typeof advanced !== "object" || Array.isArray(advanced)) throw new Error("Advanced parameters must be a JSON object.");
     Object.assign(params, advanced);
   }
-  if (state.points.length) {
-    if (tool.drawing === "pair" && state.points.length !== 2) throw new Error("Mark two locations on the image.");
-    if (tool.drawing === "line" && state.points.length < 2) throw new Error("Mark at least two profile points.");
-    if (tool.drawing === "polygon" && state.points.length < 3) throw new Error("Mark at least three polygon vertices.");
-    if (tool.drawing === "pair") params.markers = state.points;
-    else if (tool.drawing === "point") [params.x,params.y] = state.points[0];
-    else if (tool.drawing !== "none") params.points = state.points;
+  const calibration = element("calibration-result");
+  if (calibration?.value) params.calibration_result = calibration.value;
+  const plan = rolePlan();
+  for (const role of plan) {
+    const coords = state.marks[role.key] || [];
+    if (!coords.length) continue;
+    if (role.drawing === "polygon" && coords.length < 3) throw new Error("Mark at least three vertices for the " + role.label.toLowerCase() + ".");
+    if (role.drawing === "pair" && coords.length !== 2) throw new Error("Mark two locations for the " + role.label.toLowerCase() + ".");
+    if (role.drawing === "line" && coords.length < 2) throw new Error("Mark at least two profile points.");
+    if (role.key === "points") {
+      if (tool.drawing === "pair") params.markers = coords;
+      else if (tool.drawing === "point") [params.x,params.y] = coords[0];
+      else if (tool.drawing !== "none") params.points = coords;
+    } else if (role.drawing === "point") {
+      params[role.key] = coords[0];
+    } else {
+      params[role.key] = coords;
+    }
   }
   return { operation:operation(), captures, params, save };
 }
@@ -414,7 +564,8 @@ async function measure(save) {
     element("analysis-title").textContent = report.title;
     metrics(element("analysis-stats"), report.statistics);
     reportData(element("analysis-details"), report);
-    notice(save ? "Finding saved." : "Measurement complete.");
+    const settled = report.decision?.reason ? " " + report.decision.reason : "";
+    notice((save ? "Finding saved." : "Measurement complete.") + settled, Boolean(report.decision && !report.decision.usable));
     if (save) {
       await listFindings();
       await showFinding(response.id);

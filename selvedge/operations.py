@@ -78,7 +78,9 @@ TOOLS = OrderedDict([
     ("overlay", Operation("Optical layer overlay", "Repeat examination", 2, 2, "none", registration.overlay_payload,
                          {"shift_x":0,"shift_y":0,"weight":.5}, None, "linear luma")),
     ("lab-pair", Operation("Matched photo colour change", "Repeat examination", 2, 2, "polygon", colour_change.matched_lab,
-                          {"model":"translation","shift_x":0,"shift_y":0,"minimum_delta":8}, "unusual", "ΔE Lab")),
+                          {"model":"translation","shift_x":0,"shift_y":0,"minimum_delta":8,
+                           "a_level_1":-1.5,"a_level_2":1.5,"b_level_1":-1.5,"b_level_2":1.5,
+                           "swatch_tolerance":1.0,"swatch_preference":"backing"}, "unusual", "ΔE Lab")),
     ("overlap", Operation("Adjacent fragment overlap", "Repeat examination", 2, 9, "none", mosaic.assemble_survey,
                          {"max_conflict":.12,"feather_px":10}, "uncertain", "linear luma")),
     ("exposure-pair", Operation("Paired opening changes", "Repeat examination", 2, 2, "polygon", repeat_conditions.pair_exposure_operation,
@@ -127,7 +129,7 @@ TOOLS = OrderedDict([
                             {"dye_hue_degrees":174,"hue_half_width_degrees":23,"minimum_chroma":9,"density_radius":5}, "dye", "dye coverage")),
     ("dye-border", Operation("Dye boundary reserve", "Material", 1, 1, "polygon", fibres.dye_border,
                               {"inner_width_mm":.33,"outer_width_mm":.66}, "edge", "mm")),
-    ("dye-match", Operation("Dye reference match", "Material", 1, 1, "polygon", fibres.match_dye_patch,
+    ("dye-match", Operation("Dye reference match", "Material", 1, 2, "polygon", fibres.match_dye_patch,
                                {"pigment_margin":3,"lightness_span":14}, "dye", "Lab dye difference")),
     ("route", Operation("Continuous fabric trace", "Seams and loss", 1, 1, "pair", routes.photo_route,
                        {"maximum_loss_cue":.027,"minimum_clearance_mm":.07}, "path", "mm")),
@@ -146,6 +148,45 @@ def known_operation(name):
     return TOOLS[name]
 
 
+def _carry_swatch_calibration(store, workspace_id, frame_ids, options):
+    """Use the a/b offsets actually adopted by the matched-photo result on these same two captures."""
+    if "calibrated_a_offset" in options and "calibrated_b_offset" in options:
+        return
+    saved = options.get("calibration_result")
+    if saved is not None:
+        chosen = store.find_result(record_id(saved, "calibration result"))
+        if chosen.workspace_id != workspace_id:
+            raise InputError("The chosen calibration result belongs to another survey.")
+        if chosen.operation != "lab-pair":
+            raise InputError("The chosen result is not a Matched photo colour change.")
+        matches = [chosen.public()]
+    else:
+        matches = [
+            result for result in store.list_results(workspace_id)
+            if result["operation"] == "lab-pair"
+            and sorted(result["captures"]) == sorted(frame_ids)
+            and "calibration" in result["report"]
+        ]
+    if not matches:
+        raise InputError(
+            "Save a Matched photo colour change on these same two captures with both swatches first, "
+            "then choose that calibration result."
+        )
+    if len(matches) > 1:
+        raise InputError("More than one swatch calibration exists for these captures; choose the calibration result to use.")
+    chosen = matches[0]
+    if sorted(chosen["captures"]) != sorted(frame_ids):
+        raise InputError("The chosen calibration was not measured on these same two source photos.")
+    calibration = chosen["report"].get("calibration")
+    if not isinstance(calibration, dict) or "a_offset" not in calibration or "b_offset" not in calibration:
+        raise InputError("The chosen matched-photo result has no adopted swatch offsets.")
+    options.pop("calibration_result", None)
+    options["calibrated_a_offset"] = calibration["a_offset"]
+    options["calibrated_b_offset"] = calibration["b_offset"]
+    options["calibration_source"] = chosen["id"]
+    options["swatch_preference"] = calibration.get("swatch_preference")
+
+
 def compute(store, workspace_id, operation, capture_ids, parameters):
     tool = known_operation(operation)
     frame_ids = [
@@ -158,8 +199,12 @@ def compute(store, workspace_id, operation, capture_ids, parameters):
     frames = [store.load_frame(handle) for handle in handles]
     options = dict(tool.defaults)
     options.update(mapping(parameters, "Measurement parameters"))
+    if operation == "dye-match" and len(frames) > 1:
+        _carry_swatch_calibration(store, workspace_id, frame_ids, options)
     if tool.maximum > 2:
         report, arrays = tool.handler(frames, options)
+    elif operation == "dye-match" and len(frames) == 2:
+        report, arrays = fibres.matched_dye_change(frames[0], frames[1], options)
     else:
         report, arrays = tool.handler(*frames, options)
     if np.asarray(arrays["main"]).shape != frames[0].shape:

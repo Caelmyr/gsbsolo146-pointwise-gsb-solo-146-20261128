@@ -120,3 +120,9 @@ dialog label{display:block;margin:9px 0}
 .form-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 8px}
 @media(max-width:990px){.workspace{grid-template-columns:150px minmax(0,1fr) 213px}.capture-rail,.tool-rail,.centre{padding-inline:9px}}
 @media(max-width:760px){.workspace{grid-template-columns:minmax(0,1fr)}.capture-rail,.tool-rail{border:none;border-top:1px solid var(--line)}.capture-rail #capture-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:5px}.masthead{flex-wrap:wrap;gap:9px}.mast-actions{margin-left:0}}
+
+.role-list{display:flex;flex-direction:column;gap:5px;margin:6px 0 10px}
+.role-button{font-size:11px;text-align:left;padding:5px 8px;background:var(--paper)}
+.role-button.active{background:var(--foam);border-color:#ac786d;font-weight:650}
+.role-list p,#role-fields>p{font-size:11px;color:var(--soft);margin:4px 0}
+#calibration-choice .hint{font-size:11px;color:var(--soft);margin:4px 0}
